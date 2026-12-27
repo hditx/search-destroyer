@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Dev-flavor-only override so PaperPulse Dev can connect to the local Rust backend
+  over LAN Wi-Fi (e.g. http://192.168.x.x:8080) when testing on a physical phone.
+  App-level SecurityUtils.isAllowedBackendUrl still restricts HTTP strictly to
+  private/LAN IP ranges. The prod flavor keeps src/main/res/xml/network_security_config.xml
+  with cleartextTrafficPermitted="false".
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

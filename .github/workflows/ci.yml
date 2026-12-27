@@ -1,0 +1,46 @@
+name: PaperPulse CI
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+
+jobs:
+  rust-backend:
+    name: Rust Backend (Lint, Tests & Security)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+      - name: Install pdftotext
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils
+      - name: Format check
+        run: cargo fmt --manifest-path backend/Cargo.toml -- --check
+      - name: Clippy lint
+        run: cargo clippy --manifest-path backend/Cargo.toml --all-targets -- -D warnings
+      - name: Rust unit, security & integration tests
+        run: cargo test --manifest-path backend/Cargo.toml
+      - name: Build backend & run E2E smoke tests
+        run: |
+          cargo build --manifest-path backend/Cargo.toml
+          bash scripts/e2e_smoke_test.sh
+
+  android-app:
+    name: Android App (dev & prod flavors)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build devDebug & prodDebug APKs + Unit Tests
+        run: |
+          chmod +x android/gradlew
+          ./android/gradlew -p android assembleDevDebug assembleProdDebug testDevDebugUnitTest testProdDebugUnitTest

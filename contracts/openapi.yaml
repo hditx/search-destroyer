@@ -1,0 +1,738 @@
+openapi: 3.1.0
+info:
+  title: PaperPulse API
+  version: 1.0.0
+  description: REST API en Rust para consulta de papers Open Access, recomendaciones por tópicos, biblioteca de lectura y entrega de contenido offline (PDF con Range o artículo extraído).
+servers:
+  - url: http://localhost:8080
+paths:
+  /health:
+    get:
+      summary: Health check (incluye authMode actual)
+      responses:
+        "200":
+          description: OK
+  /v1/auth/register:
+    post:
+      summary: Crea una nueva cuenta de usuario y devuelve tokens JWT + refresh
+      responses:
+        "201":
+          description: Usuario registrado y autenticado
+        "409":
+          description: Correo ya registrado
+  /v1/auth/login:
+    post:
+      summary: Inicia sesión con correo y contraseña
+      responses:
+        "200":
+          description: Tokens JWT + refresh
+        "401":
+          description: Credenciales inválidas
+  /v1/auth/refresh:
+    post:
+      summary: Rota el refresh token y emite un nuevo JWT de acceso
+      responses:
+        "200":
+          description: Nuevo par de tokens
+        "401":
+          description: Refresh token expirado o revocado
+  /v1/auth/logout:
+    post:
+      summary: Revoca el refresh token activo
+      responses:
+        "204":
+          description: Sesión cerrada
+  /v1/auth/me:
+    get:
+      summary: Devuelve el usuario activo (en modo dev inyecta dev-local-user o X-Dev-User)
+      responses:
+        "200":
+          description: Identidad activa
+        "401":
+          description: No autenticado (en AUTH_MODE=jwt / builds release)
+  /v1/papers/recent:
+    get:
+      summary: Papers recientes en acceso abierto (paginado con cursor y caché TTL)
+      parameters:
+        - name: topic
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 20 }
+        - name: cursor
+          in: query
+          schema: { type: string, description: "Cursor de paginación devuelto en nextCursor" }
+      responses:
+        "200":
+          description: Lista paginada de papers recientes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaperListResponse"
+  /v1/papers/search:
+    get:
+      summary: Búsqueda multidisciplinaria (paginada con cursor y caché TTL)
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string }
+        - name: topic
+          in: query
+          schema: { type: string }
+        - name: author
+          in: query
+          schema: { type: string }
+        - name: format
+          in: query
+          schema: { type: string, enum: [all, pdf, html], default: all }
+        - name: yearFrom
+          in: query
+          schema: { type: integer }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 20 }
+        - name: cursor
+          in: query
+          schema: { type: string, description: "Cursor de paginación devuelto en nextCursor" }
+      responses:
+        "200":
+          description: Resultados de búsqueda
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaperListResponse"
+  /v1/recommendations:
+    get:
+      summary: Recomendados basados en tópicos vistos y leídos
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 15 }
+      responses:
+        "200":
+          description: Perfil de tópicos y papers recomendados
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecommendationsResponse"
+  /v1/events/view:
+    post:
+      summary: Registra interacción del usuario con un paper para actualizar afinidad de tópicos
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecordInteractionRequest"
+      responses:
+        "200":
+          description: Perfil actualizado
+  /v1/events/dismiss:
+    post:
+      summary: Registra feedback negativo sobre un paper o tópico ("Mostrar menos de este tema")
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DismissRecommendationRequest"
+      responses:
+        "200":
+          description: Perfil de tópicos actualizado tras penalización
+        "400":
+          description: Solicitud inválida (falta paperId y topic o ID inválido)
+  /v1/profile/topics:
+    put:
+      summary: Define o reemplaza manualmente los intereses iniciales del usuario para recomendaciones
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetInterestsRequest"
+      responses:
+        "200":
+          description: Perfil de intereses actualizado
+        "400":
+          description: Lista de intereses vacía o inválida
+    delete:
+      summary: Restablece el perfil de tópicos y descartes del usuario
+      responses:
+        "204":
+          description: Perfil restablecido
+  /v1/library:
+    get:
+      summary: Lista la biblioteca del usuario
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [to_read, reading, read] }
+      responses:
+        "200":
+          description: Entradas de biblioteca
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibraryListResponse"
+  /v1/library/{paperId}:
+    put:
+      summary: Crea o actualiza estado y progreso de lectura
+      parameters:
+        - name: paperId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertLibraryRequest"
+      responses:
+        "200":
+          description: Entrada actualizada
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LibraryEntry"
+    delete:
+      summary: Elimina un paper de la biblioteca
+      parameters:
+        - name: paperId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204":
+          description: Eliminado
+  /v1/collections:
+    get:
+      summary: Lista las colecciones/carpetas personalizadas del usuario autenticado
+      responses:
+        "200":
+          description: Lista de colecciones del usuario
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CollectionListResponse"
+    post:
+      summary: Crea una nueva colección/carpeta (acepta id opcional para sincronización offline-first)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCollectionRequest"
+      responses:
+        "201":
+          description: Colección creada
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Collection"
+        "400":
+          description: Nombre, color o id inválido
+  /v1/collections/{collectionId}:
+    put:
+      summary: Actualiza nombre, descripción o color de una colección del usuario
+      parameters:
+        - name: collectionId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateCollectionRequest"
+      responses:
+        "200":
+          description: Colección actualizada
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Collection"
+        "404":
+          description: Colección no encontrada
+    delete:
+      summary: Elimina una colección del usuario
+      parameters:
+        - name: collectionId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204":
+          description: Colección eliminada
+        "404":
+          description: Colección no encontrada
+  /v1/collections/{collectionId}/papers/{paperId}:
+    put:
+      summary: Agrega un paper a una colección del usuario
+      parameters:
+        - name: collectionId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: paperId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Colección actualizada con el paper agregado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Collection"
+        "404":
+          description: Colección no encontrada
+    delete:
+      summary: Quita un paper de una colección del usuario
+      parameters:
+        - name: collectionId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: paperId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204":
+          description: Paper removido de la colección
+        "404":
+          description: Relación o colección no encontrada
+  /v1/collections/{collectionId}/export:
+    get:
+      summary: Exporta todos los papers de una colección en formato BibTeX, RIS, APA o IEEE
+      parameters:
+        - name: collectionId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum: [bibtex, ris, apa, ieee]
+            default: bibtex
+      responses:
+        "200":
+          description: Archivo de citas generado en texto plano descargable
+          content:
+            text/plain:
+              schema: { type: string }
+        "400":
+          description: Formato o identificador inválido
+        "404":
+          description: Colección no encontrada
+  /v1/papers/{paperId}/content:
+    get:
+      summary: Resuelve el contenido legible (PDF endpoint o artículo extraído)
+      parameters:
+        - name: paperId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: forceExtract
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Metadatos de PDF o artículo estructurado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaperContent"
+  /v1/papers/{paperId}/translate:
+    post:
+      summary: Extrae (de PDF o HTML) y traduce un paper al idioma solicitado (por defecto español)
+      parameters:
+        - name: paperId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: target
+          in: query
+          schema: { type: string, default: es }
+      responses:
+        "200":
+          description: Artículo estructurado traducido
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaperContent"
+  /v1/papers/{paperId}/summarize:
+    post:
+      summary: Genera y cachea un resumen estructurado (Objetivo, Metodología, Hallazgos) y glosario asistido
+      parameters:
+        - name: paperId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: lang
+          in: query
+          schema: { type: string, default: es }
+      responses:
+        "200":
+          description: Resumen estructurado y glosario
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaperSummary"
+        "400":
+          description: paperId o idioma inválido
+        "404":
+          description: Paper no encontrado
+  /v1/papers/{paperId}/pdf:
+    get:
+      summary: Streaming binario del PDF con soporte HTTP Range para descargas offline reanudables
+      parameters:
+        - name: paperId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: Range
+          in: header
+          schema: { type: string }
+      responses:
+        "200":
+          description: PDF completo
+        "206":
+          description: Rango parcial de PDF
+  /v1/papers/{paperId}/pages:
+    get:
+      summary: Devuelve texto por página y tabla de contenidos (índice) extraídos del PDF para búsqueda offline
+      parameters:
+        - name: paperId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Índice de páginas y secciones detectadas del PDF
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PdfPageIndex"
+        "400":
+          description: paperId inválido
+        "404":
+          description: Paper no encontrado
+  /v1/papers/{paperId}/notes:
+    get:
+      summary: Lista notas, subrayados y marcadores del usuario para un paper
+      parameters:
+        - name: paperId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Lista de notas del usuario para el paper
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaperNoteListResponse"
+    post:
+      summary: Crea o actualiza (idempotente) una nota, subrayado o marcador por página
+      parameters:
+        - name: paperId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePaperNoteRequest"
+      responses:
+        "201":
+          description: Nota guardada
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaperNote"
+        "400":
+          description: Datos inválidos
+  /v1/papers/{paperId}/notes/{noteId}:
+    delete:
+      summary: Elimina una nota, subrayado o marcador del usuario
+      parameters:
+        - name: paperId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: noteId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204":
+          description: Eliminada
+        "404":
+          description: Nota no encontrada
+components:
+  schemas:
+    Paper:
+      type: object
+      required: [id, title, authors, year, topic, topics, source, format, citations]
+      properties:
+        id: { type: string }
+        doi: { type: [string, "null"] }
+        title: { type: string }
+        authors:
+          type: array
+          items: { type: string }
+        year: { type: integer }
+        publishedDate: { type: [string, "null"] }
+        topic: { type: string }
+        topics:
+          type: array
+          items: { type: string }
+        source: { type: string }
+        format: { type: string, enum: [pdf, html] }
+        citations: { type: integer }
+        abstractText: { type: [string, "null"] }
+        oaUrl: { type: [string, "null"] }
+        pdfUrl: { type: [string, "null"] }
+        landingUrl: { type: [string, "null"] }
+        language: { type: [string, "null"] }
+        fieldTag: { type: [string, "null"] }
+        secondaryFieldTag: { type: [string, "null"] }
+    PaperListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/Paper" }
+        nextCursor:
+          type: [string, "null"]
+        cached:
+          type: boolean
+          default: false
+    TopicAffinity:
+      type: object
+      required: [topic, score, percentage]
+      properties:
+        topic: { type: string }
+        score: { type: number }
+        percentage: { type: integer }
+    RecommendationItem:
+      type: object
+      required: [paper, matchScore, reasonTopic]
+      properties:
+        paper: { $ref: "#/components/schemas/Paper" }
+        matchScore: { type: integer }
+        reasonTopic: { type: string }
+        reasonSummary: { type: [string, "null"] }
+    RecommendationsResponse:
+      type: object
+      required: [topicProfile, items]
+      properties:
+        topicProfile:
+          type: array
+          items: { $ref: "#/components/schemas/TopicAffinity" }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/RecommendationItem" }
+    RecordInteractionRequest:
+      type: object
+      required: [paperId, kind]
+      properties:
+        paperId: { type: string }
+        kind: { type: string, enum: [view, save_to_read, start_reading, finish_read] }
+    DismissRecommendationRequest:
+      type: object
+      properties:
+        paperId: { type: [string, "null"] }
+        topic: { type: [string, "null"] }
+        reason: { type: string, enum: [less_topic, not_interested], default: less_topic }
+    SetInterestsRequest:
+      type: object
+      required: [topics]
+      properties:
+        topics:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items: { type: string }
+    UpsertLibraryRequest:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [to_read, reading, read] }
+        progressPct: { type: integer, minimum: 0, maximum: 100 }
+        currentPage: { type: integer, minimum: 1 }
+        totalPages: { type: integer, minimum: 1 }
+    LibraryEntry:
+      type: object
+      required: [paperId, status, progressPct, updatedAt]
+      properties:
+        paperId: { type: string }
+        status: { type: string, enum: [to_read, reading, read] }
+        progressPct: { type: integer }
+        currentPage: { type: [integer, "null"] }
+        totalPages: { type: [integer, "null"] }
+        updatedAt: { type: string }
+        paper: { $ref: "#/components/schemas/Paper" }
+    LibraryListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/LibraryEntry" }
+    Collection:
+      type: object
+      required: [id, name, paperCount, paperIds, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        description: { type: [string, "null"] }
+        colorHex: { type: [string, "null"] }
+        paperCount: { type: integer }
+        paperIds:
+          type: array
+          items: { type: string }
+        createdAt: { type: string }
+        updatedAt: { type: string }
+    CollectionListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/Collection" }
+    CreateCollectionRequest:
+      type: object
+      required: [name]
+      properties:
+        id: { type: [string, "null"] }
+        name: { type: string, minLength: 1, maxLength: 80 }
+        description: { type: [string, "null"], maxLength: 240 }
+        colorHex: { type: [string, "null"], pattern: "^#[0-9A-Fa-f]{6}$" }
+    UpdateCollectionRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 80 }
+        description: { type: [string, "null"], maxLength: 240 }
+        colorHex: { type: [string, "null"], pattern: "^#[0-9A-Fa-f]{6}$" }
+    PaperNote:
+      type: object
+      required: [id, paperId, kind, createdAt, updatedAt]
+      properties:
+        id: { type: string }
+        paperId: { type: string }
+        kind: { type: string, enum: [note, highlight, bookmark] }
+        pageNumber: { type: [integer, "null"], minimum: 1 }
+        sectionHeading: { type: [string, "null"] }
+        quoteText: { type: [string, "null"] }
+        body: { type: [string, "null"] }
+        colorHex: { type: [string, "null"] }
+        createdAt: { type: string }
+        updatedAt: { type: string }
+    PaperNoteListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/PaperNote" }
+    CreatePaperNoteRequest:
+      type: object
+      required: [kind]
+      properties:
+        id: { type: [string, "null"] }
+        kind: { type: string, enum: [note, highlight, bookmark] }
+        pageNumber: { type: [integer, "null"], minimum: 1, maximum: 50000 }
+        sectionHeading: { type: [string, "null"], maxLength: 160 }
+        quoteText: { type: [string, "null"], maxLength: 1200 }
+        body: { type: [string, "null"], maxLength: 4000 }
+        colorHex: { type: [string, "null"], pattern: "^#[0-9A-Fa-f]{6}$" }
+    ArticleSection:
+      type: object
+      required: [heading, body]
+      properties:
+        heading: { type: string }
+        body: { type: string }
+    PdfPageText:
+      type: object
+      required: [pageNumber, text]
+      properties:
+        pageNumber: { type: integer, minimum: 1 }
+        text: { type: string }
+    PdfOutlineItem:
+      type: object
+      required: [title, pageNumber]
+      properties:
+        title: { type: string }
+        pageNumber: { type: integer, minimum: 1 }
+    PdfPageIndex:
+      type: object
+      required: [paperId, totalPages, pages, outline]
+      properties:
+        paperId: { type: string }
+        totalPages: { type: integer }
+        pages:
+          type: array
+          items: { $ref: "#/components/schemas/PdfPageText" }
+        outline:
+          type: array
+          items: { $ref: "#/components/schemas/PdfOutlineItem" }
+    GlossaryTerm:
+      type: object
+      required: [term, definition]
+      properties:
+        term: { type: string }
+        definition: { type: string }
+    PaperSummary:
+      type: object
+      required: [paperId, language, objective, methodology, findings, glossary, provider, generatedAt]
+      properties:
+        paperId: { type: string }
+        language: { type: string }
+        objective: { type: string }
+        methodology: { type: string }
+        findings: { type: string }
+        limitations: { type: [string, "null"] }
+        glossary:
+          type: array
+          items: { $ref: "#/components/schemas/GlossaryTerm" }
+        provider: { type: string }
+        generatedAt: { type: string }
+    PaperContent:
+      oneOf:
+        - type: object
+          required: [kind, paperId, pdfEndpoint, supportsRange]
+          properties:
+            kind: { const: pdf }
+            paperId: { type: string }
+            pdfEndpoint: { type: string }
+            sourceUrl: { type: [string, "null"] }
+            contentLength: { type: [integer, "null"] }
+            supportsRange: { type: boolean }
+        - type: object
+          required: [kind, paperId, title, authors, sections, extractedAt, isPartialFallback]
+          properties:
+            kind: { const: article }
+            paperId: { type: string }
+            title: { type: string }
+            authors:
+              type: array
+              items: { type: string }
+            abstractText: { type: [string, "null"] }
+            sections:
+              type: array
+              items: { $ref: "#/components/schemas/ArticleSection" }
+            sourceUrl: { type: [string, "null"] }
+            extractedAt: { type: string }
+            isPartialFallback: { type: boolean }
+            translatedTo: { type: [string, "null"] }
